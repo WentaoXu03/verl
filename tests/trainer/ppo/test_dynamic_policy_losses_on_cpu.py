@@ -93,3 +93,30 @@ def test_vanilla_metrics_as_tensors_matches_floats_and_traces():
     for count in (3.0, 6.0):
         for got, expected in zip(gm(torch.tensor(count)), step(torch.tensor(count)), strict=True):
             torch.testing.assert_close(got, expected)
+
+
+def test_vanilla_clamps_log_ratio_before_exp():
+    """Regression for #891 / #1779: the log ratio is clamped to [-20, 20] before
+    ``exp``. A huge but finite gap must give the same loss and metrics as a gap
+    clamped by hand, rather than an exploding importance ratio.
+
+    The clipped objective saturates at the same value either way, so it is the
+    reported ``ppo_kl`` (the mean of the clamped log ratio) that exposes a missing
+    clamp.
+    """
+    old_log_prob = torch.zeros(1, 4)
+    log_prob = torch.tensor([[-30.0, -1.0, 25.0, -0.5]])
+    advantages = torch.tensor([[1.0, -1.0, 2.0, 0.5]])
+    response_mask = torch.ones(1, 4)
+    config = _actor_config(loss_mode="vanilla")
+
+    loss, metrics = compute_policy_loss_vanilla(old_log_prob, log_prob, advantages, response_mask, config=config)
+    clamped_loss, clamped_metrics = compute_policy_loss_vanilla(
+        old_log_prob, log_prob.clamp(-20.0, 20.0), advantages, response_mask, config=config
+    )
+
+    assert torch.isfinite(loss)
+    torch.testing.assert_close(loss, clamped_loss)
+    assert metrics == clamped_metrics
+    # mean of -clamp(log_prob - old_log_prob) = mean([20, 1, -20, 0.5])
+    assert metrics["actor/ppo_kl"] == pytest.approx(0.375)

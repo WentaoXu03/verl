@@ -2235,7 +2235,8 @@ def kl_penalty(logprob: torch.FloatTensor, ref_logprob: torch.FloatTensor, kl_pe
     estimator is not the expected gradient of KL. On the other hand k2 estimator gives right gradient estimator, 
     so we use a straight through trick here if the kl_penalty method ends with '+', e.g., k3+. 
     """
-    backward_score = 0.5 * (logprob - ref_logprob).square()
+    # Non-finite gaps carry no k2 gradient; left alone, inf - inf below would turn the output into NaN
+    backward_score = 0.5 * torch.nan_to_num(logprob - ref_logprob, nan=0.0, posinf=0.0, neginf=0.0).square()
 
     return backward_score - backward_score.detach() + forward_score.detach()
 
@@ -2266,6 +2267,8 @@ def kl_penalty_forward(logprob: torch.FloatTensor, ref_logprob: torch.FloatTenso
     if kl_penalty in ("low_var_kl", "k3"):
         kl = ref_logprob - logprob
         # For numerical stability
+        # -inf - -inf yields NaN, which clamp passes through; such a token carries no KL information
+        kl = torch.nan_to_num(kl, nan=0.0)
         kl = torch.clamp(kl, min=-20, max=20)
         ratio = torch.exp(kl)
         kld = (ratio - kl - 1).contiguous()
